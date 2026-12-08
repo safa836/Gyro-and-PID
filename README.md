@@ -36,20 +36,9 @@ The system uses an HW-290 IMU module equipped with an MPU-6050 sensor to measure
 ## Project Structure
 
 ```text
-ESP32-PID-Control/
-│
-├── src/
-│   ├── main.cpp
-│   ├── imu.cpp
-│   └── pid.cpp
-│
-├── include/
-│   ├── imu.h
-│   └── pid.h
-│
-├── docs/
-│
-└── README.md
+
+in progress...
+
 ```
 
 ## Implementation
