@@ -1,0 +1,17 @@
+#PID Controller
+
+##IMU
+###`SimpleKalmanFilter` Quick Note
+
+A lightweight 1D recursive Kalman filter for smoothing single noisy sensor streams.
+
+* How it works: Maintains an internal estimate and uncertainty, blending each new reading with the previous estimate using a Kalman gain balanced between measurement noise (`e_mea`) and expected signal drift (`q`).
+* Usage:
+  ```cpp
+  #include <SimpleKalmanFilter.h>
+  SimpleKalmanFilter kf(2.0, 2.0, 0.01); // e_mea, e_est, q
+  float clean = kf.updateEstimate(raw);
+
+* Complications: Strictly 1D (no velocity/motion model, causing lag on fast changes), sensitive to manual e_mea/q tuning, assumes static noise/sample rates, and does not fuse multiple sensors or reject outliers.
+
+**Decided not to use for now.**
