@@ -20,9 +20,19 @@ constexpr float accelScaleLsbPerG; //will be declared later
 constexpr float gyroScaleLsbPerDegPerSec;
 constexpr float processAngleVar;
 constexpr float processBiasVar;
-constexpr float measureVar; 
+float measureVar = 0; 
 
-// Imu gImu(...);
+ImuConfig gImuConfig = {
+    .i2cAddress = kMpuAddress,
+    .sdaPin = kI2cSdaPin,
+    .sclPin = kI2cSclPin,
+    .accelScaleLsbPerG = accelScaleLsbPerG,
+    .gyroScaleLsbPerDegPerSec = gyroScaleLsbPerDegPerSec,
+    .processAngleVar = processAngleVar,
+    .processBiasVar = processBiasVar,
+    .measureVar = measureVar
+};
+Imu gImu(gImuConfig);
 // PidController gPid(...);
 // Ledc gLedc(...);
 // WifiControl gWifi(...);
@@ -30,28 +40,73 @@ constexpr float measureVar;
 uint32_t gLastLoopUs = 0;
 bool gSystemReady = false;
 
-void LogImuSample(/* passing sample type here */) {
-  // TODO: Print/stream raw + filtered IMU values for logging / Python graph
+void LogImuSample(const ImuSample &sample) {
+  static uint32_t lastLogMs = 0;
+  constexpr uint32_t kLogIntervalMs = 20;
+
+  const uint32_t nowMs = millis();
+  if ((nowMs - lastLogMs) < kLogIntervalMs) {
+    return;
+  }
+  lastLogMs = nowMs;
+
+  char line[128];
+  const int written = snprintf(
+      line,
+      sizeof(line),
+      "RawAccelDeg:%.2f\tFilteredDeg:%.2f\tGyroDps:%.2f\n",
+      static_cast<double>(sample.rawAccelDeg),
+      static_cast<double>(sample.filteredAngleDeg),
+      static_cast<double>(sample.calibratedGyroDps));
+
+  if (written > 0) {
+    Serial.print(line);
+  }
 }
 
 }  // namespace
 
 void setup() {
-  // TODO: Start Serial and wait briefly if needed
+  Serial.begin(kSerialBaudRate);
+  delay(500);
+  
+  if(gImu.Init()){
+    Serial.println("IMU initialized successfully.");
+    Serial.println("Keep the sensor stationary for bias calibration...");
+    delay(2000); //2 seconds
 
-  // TODO: Initialize IMU and run stationary bias calibration
+    if(gImu.CalibrateBias(kBiasCalibrationSamples)){
+      Serial.println("Bias calibration completed successfully.");
+      gSystemReady = true;
+    } else {
+      Serial.println("Bias calibration failed.");
+    }
+  } else {
+    Serial.println("IMU initialization failed.");
+  }
 
-  // TODO: Set gSystemReady based on whether IMU setup succeeded
-
-  // TODO: Capture initial timestamp into gLastLoopUs
+  gLastLoopUs = micros();
 }
 
 void loop() {
-  // TODO: Enforce fixed loop cadence using micros() and kLoopPeriodUs
+  const uint32_t nowUs = micros();
+  const uint32_t elapsedUs = nowUs - gLastLoopUs;
+  if (elapsedUs < kLoopPeriodUs) {
+    return;
+  }
+  gLastLoopUs = nowUs;
+  const float rawDtSec = static_cast<float>(elapsedUs)* 1e-6f;
+  const float dtSec = (rawDtSec <= 0.0f || rawDtSec>0.1f) ? 0.01f : rawDtSec;
 
-  // TODO: Compute dtSec and update/read IMU sample when not gSystemReady or once ready
+  ImuSample sample{};
+  const bool readOk = gImu.Read(dtSec, sample);
 
-  // TODO: Log raw and processed IMU data
+  if (readOk) {
+    LogImuSample(sample);
+  }
 
+  if (gSystemReady && readOk) {
   // TODO: Call StepControl(...) once PID and LEDC modules are added
+  }
+
 }
