@@ -1,8 +1,9 @@
 #include <Arduino.h>
 #include "Imu.h"
+#include "PidController.h"
 
 
-// #include "PidController.h"
+
 // #include "Ledc.h"
 // #include "WifiControl.h"
 
@@ -32,13 +33,21 @@ ImuConfig gImuConfig = {
     .processBiasVar = processBiasVar,
     .measureVar = measureVar
 };
+
+constexpr PidGains kInitialPidGains = {1.0f,0.0f,0.0f};
+constexpr float kPidMinOutput = -100.0f;
+constexpr float kPidMaxOutput = 100.0f;
+constexpr float kPidMaxIntegral = 50.0f;
 Imu gImu(gImuConfig);
-// PidController gPid(...);
+PidController gPid(kInitialPidGains,kPidMinOutput,kPidMaxOutput,kPidMaxIntegral);
+
 // Ledc gLedc(...);
 // WifiControl gWifi(...);
 
 uint32_t gLastLoopUs = 0;
 bool gSystemReady = false;
+float gSetpointDeg = 0.0f;
+float gLastPidOutput = 0.0f;
 
 void LogImuSample(const ImuSample &sample) {
   static uint32_t lastLogMs = 0;
