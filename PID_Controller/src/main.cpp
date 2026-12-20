@@ -17,11 +17,11 @@ constexpr uint8_t kMpuAddress = 0x68U;
 constexpr int32_t kI2cSdaPin = 21;
 constexpr int32_t kI2cSclPin = 22;
 
-constexpr float accelScaleLsbPerG; //will be declared later
-constexpr float gyroScaleLsbPerDegPerSec;
-constexpr float processAngleVar;
-constexpr float processBiasVar;
-float measureVar = 0; 
+constexpr float accelScaleLsbPerG = 16384.0f; //real values will be on the test benhc declared later
+constexpr float gyroScaleLsbPerDegPerSec = 131.0f;
+constexpr float processAngleVar = 1e-4f;
+constexpr float processBiasVar= 1e-5f;
+float measureVar = 0.3f; 
 
 ImuConfig gImuConfig = {
     .i2cAddress = kMpuAddress,
@@ -79,6 +79,10 @@ void setup() {
   Serial.begin(kSerialBaudRate);
   delay(500);
   
+  Serial.println("PID_Controller logging started");
+  Serial.println("Format: RawAccelDeg:<deg>\tFilteredDeg:<deg>\tGyroDps:<deg/s>");
+  //so the Python logger can tell logging has started.
+
   if(gImu.Init()){
     Serial.println("IMU initialized successfully.");
     Serial.println("Keep the sensor stationary for bias calibration...");
