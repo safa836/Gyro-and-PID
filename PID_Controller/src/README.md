@@ -27,15 +27,18 @@ Decisions made throughout this project:
 
 # LEDC
 * decided to go for a single output instance instantiated twice and then synced rather than two outputs.
-
+* Keep ESC throttle endpoint calibration (1000–2000 µs) in a separate one-time bench sketch with propellers removed.
+* the motors(in this project, two) have slightly different PWM-to-RPM curve so we give the two motors the same throttle range intead.
+* kArmedIdlePulseUs is set near and above the highest (will soon be measured)
+* a calibration code separate from the main.cpp kept in the tools file.
 
 TO DOs:
-- check datasheet for config values
-- attach the .py file for raw vs filtered data graph
+- check datasheet for config values (accelScaleLsbPerG)
+- ~~attach the .py file for raw vs filtered data graph~~ ran into a bug
 - calibrate zero rate bias on active testbench
 - update .gitignore
 - keep README updated
-- PID files (update main.cpp)
+- ~~PID files ~~(update main.cpp)
 - Ledc files(update main.cpp)
 - WIFI (update main.cpp)
 - Configurator

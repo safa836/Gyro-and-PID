@@ -7,8 +7,18 @@
 
 class Ledc{
     public:
-        Ledc(uint8_t pin, uint32_t freqHz = 50U, uint8_t resBits = 16U,
-       uint32_t minPulseUs = 1000U, uint32_t maxPulseUs = 2000U);
+        static constexpr uint32_t kDefaultFreqHz = 50U;
+        static constexpr uint8_t kDefaultResBits = 16U;
+        static constexpr uint32_t kDefaultMinPulseUs = 1000U;
+        static constexpr uint32_t kDefaultMaxPulseUs = 2000U;
+
+        explicit Ledc(uint8_t pin,
+            uint32_t freqHz = kDefaultFreqHz,
+            uint8_t resBits = kDefaultResBits,
+            uint32_t minPulseUs = kDefaultMinPulseUs,
+            uint32_t maxPulseUs = kDefaultMaxPulseUs);
+
+
         bool Init();
         void SetArmed(bool armed);
         bool IsArmed() const;
