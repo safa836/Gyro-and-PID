@@ -32,13 +32,22 @@ Decisions made throughout this project:
 * kArmedIdlePulseUs is set near and above the highest (will soon be measured)
 * a calibration code separate from the main.cpp kept in the tools file.
 
+
+# Wifi-Control
+
+* Default to Access Point (kAccessPoint) mode while supporting Station (kStation) mode with optional AP fallback (fallbackToAp).
+* Network handlers only stage pending gains, setpoint, and arm requests; main.cpp consumes them via Consume*()
+* Parse incoming numbers with ParseFiniteFloat() to reject NaN/Inf, malformed strings, and out-of-range gains or setpoints before staging.
+* Non-blocking, pull-based telemetry
+
+
 TO DOs:
 - check datasheet for config values (accelScaleLsbPerG)
 - ~~attach the .py file for raw vs filtered data graph~~ ran into a bug
 - calibrate zero rate bias on active testbench
 - update .gitignore
 - keep README updated
-- ~~PID files ~~(update main.cpp)
+- ~~PID files~~(update main.cpp)
 - Ledc files(update main.cpp)
 - WIFI (update main.cpp)
 - Configurator
