@@ -1,11 +1,8 @@
 #include <Arduino.h>
 #include "Imu.h"
 #include "PidController.h"
-
-
-
-// #include "Ledc.h"
-// #include "WifiControl.h"
+#include "Ledc.h"
+#include "WifiControl.h"
 
 namespace {
 
@@ -38,16 +35,32 @@ constexpr PidGains kInitialPidGains = {1.0f,0.0f,0.0f};
 constexpr float kPidMinOutput = -100.0f;
 constexpr float kPidMaxOutput = 100.0f;
 constexpr float kPidMaxIntegral = 50.0f;
+
+constexpr uint8_t kMotorLeftPin = 18U;
+constexpr uint8_t kMotorRightPin = 19U;
+constexpr uint32_t kPwmFreqHz = 50U;
+constexpr uint8_t kPwmResBits = 16U;
+constexpr uint32_t kMinPulseUs = 1000U;
+constexpr uint32_t kMaxPulseUs = 2000U;
+constexpr uint32_t kArmedIdlePulseUs = 1400U; //exact value will be updated soon
+
+
 Imu gImu(gImuConfig);
+
 PidController gPid(kInitialPidGains,kPidMinOutput,kPidMaxOutput,kPidMaxIntegral);
 
-// Ledc gLedc(...);
-// WifiControl gWifi(...);
+Ledc gMotorLeft(kMotorLeftPin,kPwmFreqHz,kPwmResBits,kMinPulseUs,kMaxPulseUs);
+Ledc gMotorRight(kMotorRightPin,kPwmFreqHz,kPwmResBits,kMinPulseUs,kMaxPulseUs);
+WifiConfig gWifiConfig{};
+WifiControl gWifi(gWifiConfig);
 
 uint32_t gLastLoopUs = 0;
 bool gSystemReady = false;
 float gSetpointDeg = 0.0f;
 float gLastPidOutput = 0.0f;
+bool gMotorsArmed = false;
+uint32_t gLastLeftPulseUs = kMinPulseUs;
+uint32_t gLastRightPulseUs = kMinPulseUs;
 
 void LogImuSample(const ImuSample &sample) {
   static uint32_t lastLogMs = 0;
@@ -74,6 +87,105 @@ void LogImuSample(const ImuSample &sample) {
 }
 
 }  // namespace
+uint32_t ClampPulseUs(float pulseUs){
+  if (pulseUs < static_cast<float>(kMinPulseUs)){
+    return kMinPulseUs;
+  }
+  if (pulseUs > static_cast<float>(kMaxPulseUs)){
+    return kMaxPulseUs;
+  }
+  return static_cast<uint32_t>(pulseUs + 0.5f);
+}
+
+void SetMotorsArmed(bool armed){
+  gMotorsArmed = armed;
+  gMotorLeft.SetArmed(armed);
+  gMotorRight.SetArmed(armed);
+
+  if(!armed){
+    gPid.Reset();
+    gLastPidOutput = 0.0f;
+    gLastLeftPulseUs = kMinPulseUs;
+    gLastRightPulseUs = kMinPulseUs;
+    gMotorLeft.WritePulseUs(kMinPulseUs);
+    gMotorRight.WritePulseUs(kMinPulseUs);
+
+  }
+}
+
+void ApplyMotorMix(float pidOutput){
+
+  if (!gSystemReady || !gMotorsArmed) {
+    gMotorLeft.WritePulseUs(kMinPulseUs);
+    gMotorRight.WritePulseUs(kMinPulseUs);
+    return;
+  }
+  const float base = static_cast<float>(kArmedIdlePulseUs);
+  const uint32_t leftUs = ClampPulseUs(base + pidOutput);
+  const uint32_t rightUs = ClampPulseUs(base - pidOutput);
+  gMotorLeft.WritePulseUs(leftUs);
+  gMotorRight.WritePulseUs(rightUs);
+}
+
+void PollSerialCommands(){
+  while(Serial.available()>0){
+    const char cmd = static_cast<char>(Serial.read());
+    if (cmd == 'a' || cmd == 'A') {
+      if(gSystemReady){
+        SetMotorsArmed(true);
+        Serial.println("ARMED");
+      }
+    }
+    if(cmd == 'd'|| cmd == 'D' || cmd== ' '){
+      SetMotorsArmed(false);
+      Serial.println("DISARMED");
+    }
+  }
+
+}
+void PollWifiCommands() {
+  PidGains newGains{};
+  if (gWifi.ConsumeGains(newGains)) {
+    gPid.SetGains(newGains);
+    Serial.printf("Gains updated: Kp=%.3f Ki=%.3f Kd=%.3f\n",
+                  newGains.kp, newGains.ki, newGains.kd);
+  }
+
+  float newSetpoint = 0.0f;
+  if (gWifi.ConsumeSetpoint(newSetpoint)) {
+    gSetpointDeg = newSetpoint;
+    gPid.SetSetpoint(gSetpointDeg);
+    Serial.printf("Setpoint updated: %.2f deg\n", gSetpointDeg);
+  }
+
+  bool requestedArm = false;
+  if (gWifi.ConsumeArmRequest(requestedArm)) {
+    if (requestedArm && gSystemReady) {
+      SetMotorsArmed(true);
+      Serial.println("ARMED (WiFi)");
+    } else if (!requestedArm) {
+      SetMotorsArmed(false);
+      Serial.println("DISARMED (WiFi)");
+    }
+  }
+}
+void StepControl(const ImuSample &sample, float dtSec) {
+
+  if (!gMotorsArmed) {
+    gLastPidOutput = 0.0f;
+    ApplyMotorMix(0.0f);
+    return;
+  }
+
+  const float pidOutput = gPid.Compute(sample.filteredAngleDeg, dtSec);
+  gLastPidOutput = pidOutput;
+
+  ApplyMotorMix(pidOutput);
+}
+
+void LogTelemetry(const ImuSample &sample, float pidOutput){
+}
+
 
 void setup() {
   Serial.begin(kSerialBaudRate);
@@ -81,8 +193,19 @@ void setup() {
   
   Serial.println("PID_Controller logging started");
   Serial.println("Format: RawAccelDeg:<deg>\tFilteredDeg:<deg>\tGyroDps:<deg/s>");
-  //so the Python logger can tell logging has started.
+  //the Python logger can tell logging has started.
 
+  bool leftOk = gMotorLeft.Init();
+  bool rightOk = gMotorRight.Init();
+  if(!leftOk){
+    Serial.println("Motor Left PWM initialization failed.");
+  }
+  if(!rightOk){
+    Serial.println("Motor Right PWM initialization failed.");
+  }
+
+
+  SetMotorsArmed(false);
   if(gImu.Init()){
     Serial.println("IMU initialized successfully.");
     Serial.println("Keep the sensor stationary for bias calibration...");
@@ -97,11 +220,22 @@ void setup() {
   } else {
     Serial.println("IMU initialization failed.");
   }
-
+  if (gWifi.Begin()) {
+    char ip[20];
+    gWifi.CopyIpAddress(ip, sizeof(ip));
+    Serial.print("WiFi ready. Open http://");
+    Serial.println(ip);
+  } else {
+    Serial.println("WiFi initialization failed.");
+  }
   gLastLoopUs = micros();
 }
 
+
 void loop() {
+  PollSerialCommands();
+  gWifi.Poll();
+  PollWifiCommands();
   const uint32_t nowUs = micros();
   const uint32_t elapsedUs = nowUs - gLastLoopUs;
   if (elapsedUs < kLoopPeriodUs) {
@@ -116,10 +250,21 @@ void loop() {
 
   if (readOk) {
     LogImuSample(sample);
+    WifiTelemetry tel{};
+    tel.timestampMs = sample.timestampMs;
+    tel.rawAccelDeg = sample.rawAccelDeg;
+    tel.filteredAngleDeg = sample.filteredAngleDeg;
+    tel.gyroDps = sample.calibratedGyroDps;
+    tel.setpointDeg = gSetpointDeg;
+    tel.pidOutput = gLastPidOutput;
+    tel.leftPulseUs = gLastLeftPulseUs;
+    tel.rightPulseUs = gLastRightPulseUs;
+    tel.armed = gMotorsArmed;
+    gWifi.SendTelemetry(tel);
   }
 
   if (gSystemReady && readOk) {
-  // TODO: Call StepControl(...) once PID and LEDC modules are added
+    StepControl(sample, dtSec);
   }
 
 }
