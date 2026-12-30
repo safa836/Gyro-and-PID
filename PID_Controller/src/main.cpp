@@ -1,10 +1,9 @@
 #include <Arduino.h>
 #include "Imu.h"
 #include "PidController.h"
+#include "Ledc.h"
 
 
-
-// #include "Ledc.h"
 // #include "WifiControl.h"
 
 namespace {
@@ -38,16 +37,31 @@ constexpr PidGains kInitialPidGains = {1.0f,0.0f,0.0f};
 constexpr float kPidMinOutput = -100.0f;
 constexpr float kPidMaxOutput = 100.0f;
 constexpr float kPidMaxIntegral = 50.0f;
+
+constexpr uint8_t kMotorLeftPin = 18U;
+constexpr uint8_t kMotorRightPin = 19U;
+constexpr uint32_t kPwmFreqHz = 50U;
+constexpr uint8_t kPwmResBits = 16U;
+constexpr uint32_t kMinPulseUs = 1000U;
+constexpr uint32_t kMaxPulseUs = 2000U;
+constexpr uint32_t kArmedIdlePulseUs = 1400U; //exact value will be updated soon
+
+
 Imu gImu(gImuConfig);
+
 PidController gPid(kInitialPidGains,kPidMinOutput,kPidMaxOutput,kPidMaxIntegral);
 
-// Ledc gLedc(...);
+Ledc gMotorLeft(kMotorLeftPin,kPwmFreqHz,kPwmResBits,kMinPulseUs,kMaxPulseUs);
+Ledc gMotorRight(kMotorRightPin,kPwmFreqHz,kPwmResBits,kMinPulseUs,kMaxPulseUs);
 // WifiControl gWifi(...);
 
 uint32_t gLastLoopUs = 0;
 bool gSystemReady = false;
 float gSetpointDeg = 0.0f;
 float gLastPidOutput = 0.0f;
+bool gMotorsArmed = false;
+uint32_t gLastLeftPulseUs = kMinPulseUs;
+uint32_t gLastRightPulseUs = kMinPulseUs;
 
 void LogImuSample(const ImuSample &sample) {
   static uint32_t lastLogMs = 0;
@@ -73,7 +87,80 @@ void LogImuSample(const ImuSample &sample) {
   }
 }
 
+void StepControl(float dtSec, uint32_t nowMs){
+  
+
+}
+
 }  // namespace
+uint32_t ClampPulseUs(float pulseUs){
+  if (pulseUs < static_cast<float>(kMinPulseUs)){
+    return kMinPulseUs;
+  }
+  if (pulseUs > static_cast<float>(kMaxPulseUs)){
+    return kMaxPulseUs;
+  }
+  return static_cast<uint32_t>(pulseUs + 0.5f);
+}
+
+void SetMotorsArmed(bool armed){
+  gMotorsArmed = armed;
+  gMotorLeft.SetArmed(armed);
+  gMotorRight.SetArmed(armed);
+
+  if(!armed){
+    gPid.Reset();
+    gLastPidOutput = 0.0f;
+    gLastLeftPulseUs = kMinPulseUs;
+    gLastRightPulseUs = kMinPulseUs;
+    gMotorLeft.WritePulseUs(kMinPulseUs);
+    gMotorRight.WritePulseUs(kMinPulseUs);
+
+  }
+
+  const float base = static_cast<float>(kArmedIdlePulseUs);
+  const uint32_t leftUs = ClampPulseUs(base + pidOutput);
+  const uint32_t rightUs = ClampPulseUs(base - pidOutput);
+
+  gLastLeftPulseUs = leftUs;
+  gLastRightPulseUs = rightUs;
+  gMotorLeft.WritePulseUs(leftUs);
+  gMotorRight.WritePulseUs(rightUs);
+}
+
+void ApplyMotorMix(float pidOutput){
+
+  if (!gSystemReady || !gMotorsArmed) {
+    gMotorLeft.WritePulseUs(kMinPulseUs);
+    gMotorRight.WritePulseUs(kMinPulseUs);
+    return;
+  }
+
+  const float base = static_cast<float>(kArmedIdlePulseUs);
+  gMotorLeft.WritePulseUs(ClampPulseUs(base + pidOutput));
+  gMotorRight.WritePulseUs(ClampPulseUs(base - pidOutput));    
+}
+
+void PollSerialCommands(){
+  while(Serial.available()>0){
+    const char cmd = static_cast<char>(Serial.read());
+    if (cmd == 'a' || cmd == 'A') {
+      if(gSystemReady){
+        SetMotorsArmed(true);
+        Serial.println("ARMED");
+      }
+    }
+    if(cmd == 'd'|| cmd == 'D' || cmd== ' '){
+      SetMotorsArmed(false),
+      Serial.println("DISARMED");
+    }
+  }
+
+}
+
+void LogTelemetry(const ImuSample &sample, float pidOutput){
+}
+
 
 void setup() {
   Serial.begin(kSerialBaudRate);
@@ -81,8 +168,19 @@ void setup() {
   
   Serial.println("PID_Controller logging started");
   Serial.println("Format: RawAccelDeg:<deg>\tFilteredDeg:<deg>\tGyroDps:<deg/s>");
-  //so the Python logger can tell logging has started.
+  //the Python logger can tell logging has started.
 
+  bool leftOk = gMotorLeft.Init();
+  bool rightOk = gMotorRight.Init();
+  if(!leftOk){
+    Serial.println("Motor Left PWM initialization failed.");
+  }
+  if(!rightOk){
+    Serial.println("Motor Right PWM initialization failed.");
+  }
+
+
+  SetMotorsArmed(false);
   if(gImu.Init()){
     Serial.println("IMU initialized successfully.");
     Serial.println("Keep the sensor stationary for bias calibration...");
