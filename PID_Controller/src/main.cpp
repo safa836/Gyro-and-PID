@@ -14,7 +14,7 @@ constexpr uint8_t kMpuAddress = 0x68U;
 constexpr int32_t kI2cSdaPin = 21;
 constexpr int32_t kI2cSclPin = 22;
 
-constexpr float accelScaleLsbPerG = 16384.0f; //real values will be on the test benhc declared later
+constexpr float accelScaleLsbPerG = 16384.0f; //real values will be on the test bench declared later
 constexpr float gyroScaleLsbPerDegPerSec = 131.0f;
 constexpr float processAngleVar = 1e-4f;
 constexpr float processBiasVar= 1e-5f;
