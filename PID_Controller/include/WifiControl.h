@@ -31,14 +31,15 @@ struct WifiConfig {
 };
 
 struct WifiTelemetry {
+  static constexpr uint8_t kMotorCount = 4U;
+
   uint32_t timestampMs = 0U;
   float rawAccelDeg = 0.0f;
   float filteredAngleDeg = 0.0f;
   float gyroDps = 0.0f;
   float setpointDeg = 0.0f;
   float pidOutput = 0.0f;
-  uint32_t leftPulseUs = 1000U;
-  uint32_t rightPulseUs = 1000U;
+  uint32_t motorPulseUs[kMotorCount] = {1000U, 1000U, 1000U, 1000U};
   bool armed = false;
 };
 
@@ -55,6 +56,11 @@ public:
   bool ConsumeSetpoint(float &outSetpointDeg);
   bool ConsumeArmRequest(bool &outArmed);
 
+  void StageGains(float kp, float ki, float kd);
+  void StageSetpoint(float setpointDeg);
+  void StageArmRequest(bool armed);
+  const WifiTelemetry &LatestTelemetry() const;
+
   // Read-only status helpers for Serial logs or UI badges.
   bool IsConnectedOrHosting() const;
   WifiMode ActiveMode() const;
@@ -69,7 +75,8 @@ private:
   WifiMode activeMode_ = WifiMode::kAccessPoint;
   bool started_ = false;
   uint32_t lastTelemetryMs_ = 0U;
-
+  WifiTelemetry latestTelemetry_{};
+  
   // Pending updates populated by HTTP/WebSocket handlers, cleared by Consume*().
   bool hasPendingGains_ = false;
   float pendingKp_ = 0.0f;

@@ -36,8 +36,23 @@ constexpr float kPidMinOutput = -100.0f;
 constexpr float kPidMaxOutput = 100.0f;
 constexpr float kPidMaxIntegral = 50.0f;
 
-constexpr uint8_t kMotorLeftPin = 18U;
-constexpr uint8_t kMotorRightPin = 19U;
+constexpr uint8_t kMotorCount = 4U;
+
+constexpr uint8_t kMotorPins[kMotorCount] = {
+    18U,  // Front-Left (Left side)
+    19U,  // Front-Right (Right side)
+    23U,  // Rear-Left (Left side)
+    4U,  // Rear-Right (Right side)
+};
+
+// +1.0f = base + pidOutput (Left side), -1.0f = base - pidOutput (Right side)
+constexpr float kAxisMixSign[kMotorCount] = {
+    +1.0f,
+    -1.0f,
+    +1.0f,
+    -1.0f,
+};
+
 constexpr uint32_t kPwmFreqHz = 50U;
 constexpr uint8_t kPwmResBits = 16U;
 constexpr uint32_t kMinPulseUs = 1000U;
@@ -49,18 +64,25 @@ Imu gImu(gImuConfig);
 
 PidController gPid(kInitialPidGains,kPidMinOutput,kPidMaxOutput,kPidMaxIntegral);
 
-Ledc gMotorLeft(kMotorLeftPin,kPwmFreqHz,kPwmResBits,kMinPulseUs,kMaxPulseUs);
-Ledc gMotorRight(kMotorRightPin,kPwmFreqHz,kPwmResBits,kMinPulseUs,kMaxPulseUs);
+Ledc gMotors[kMotorCount] = {
+    Ledc(kMotorPins[0], kPwmFreqHz, kPwmResBits, kMinPulseUs, kMaxPulseUs),
+    Ledc(kMotorPins[1], kPwmFreqHz, kPwmResBits, kMinPulseUs, kMaxPulseUs),
+    Ledc(kMotorPins[2], kPwmFreqHz, kPwmResBits, kMinPulseUs, kMaxPulseUs),
+    Ledc(kMotorPins[3], kPwmFreqHz, kPwmResBits, kMinPulseUs, kMaxPulseUs),
+};
+
 WifiConfig gWifiConfig{};
 WifiControl gWifi(gWifiConfig);
 
 uint32_t gLastLoopUs = 0;
+bool gMotorsReady = false;
 bool gSystemReady = false;
 float gSetpointDeg = 0.0f;
 float gLastPidOutput = 0.0f;
 bool gMotorsArmed = false;
-uint32_t gLastLeftPulseUs = kMinPulseUs;
-uint32_t gLastRightPulseUs = kMinPulseUs;
+uint32_t gLastMotorPulseUs[kMotorCount] = {
+    kMinPulseUs, kMinPulseUs, kMinPulseUs, kMinPulseUs,
+};
 
 void LogImuSample(const ImuSample &sample) {
   static uint32_t lastLogMs = 0;
@@ -73,13 +95,18 @@ void LogImuSample(const ImuSample &sample) {
   lastLogMs = nowMs;
 
   char line[128];
-  const int written = snprintf(
+const int written = snprintf(
       line,
       sizeof(line),
-      "RawAccelDeg:%.2f\tFilteredDeg:%.2f\tGyroDps:%.2f\n",
+      "RawAccelDeg:%.2f\tFilteredDeg:%.2f\tGyroDps:%.2f\tP:%.1f\tM:%lu,%lu,%lu,%lu\n",
       static_cast<double>(sample.rawAccelDeg),
       static_cast<double>(sample.filteredAngleDeg),
-      static_cast<double>(sample.calibratedGyroDps));
+      static_cast<double>(sample.calibratedGyroDps),
+      static_cast<double>(gLastPidOutput),
+      static_cast<unsigned long>(gLastMotorPulseUs[0]),
+      static_cast<unsigned long>(gLastMotorPulseUs[1]),
+      static_cast<unsigned long>(gLastMotorPulseUs[2]),
+      static_cast<unsigned long>(gLastMotorPulseUs[3]));
 
   if (written > 0) {
     Serial.print(line);
@@ -97,51 +124,55 @@ uint32_t ClampPulseUs(float pulseUs){
   return static_cast<uint32_t>(pulseUs + 0.5f);
 }
 
-void SetMotorsArmed(bool armed){
-  gMotorsArmed = armed;
-  gMotorLeft.SetArmed(armed);
-  gMotorRight.SetArmed(armed);
+void SetMotorsArmed(bool armed) {
+  const bool canArm = armed && gSystemReady && gMotorsReady;
+  gMotorsArmed = canArm;
 
-  if(!armed){
+  if (!canArm) {
     gPid.Reset();
     gLastPidOutput = 0.0f;
-    gLastLeftPulseUs = kMinPulseUs;
-    gLastRightPulseUs = kMinPulseUs;
-    gMotorLeft.WritePulseUs(kMinPulseUs);
-    gMotorRight.WritePulseUs(kMinPulseUs);
+  }
 
+  for (uint8_t i = 0; i < kMotorCount; ++i) {
+    gMotors[i].SetArmed(canArm);
+    const uint32_t targetUs = canArm ? kArmedIdlePulseUs : kMinPulseUs;
+    gLastMotorPulseUs[i] = targetUs;
+    gMotors[i].WritePulseUs(targetUs);
   }
 }
 
-void ApplyMotorMix(float pidOutput){
-
-  if (!gSystemReady || !gMotorsArmed) {
-    gMotorLeft.WritePulseUs(kMinPulseUs);
-    gMotorRight.WritePulseUs(kMinPulseUs);
+void ApplyMotorMix(float pidOutput) {
+  if (!gSystemReady || !gMotorsReady || !gMotorsArmed) {
+    for (uint8_t i = 0; i < kMotorCount; ++i) {
+      gLastMotorPulseUs[i] = kMinPulseUs;
+      gMotors[i].WritePulseUs(kMinPulseUs);
+    }
     return;
   }
+
   const float base = static_cast<float>(kArmedIdlePulseUs);
-  const uint32_t leftUs = ClampPulseUs(base + pidOutput);
-  const uint32_t rightUs = ClampPulseUs(base - pidOutput);
-  gMotorLeft.WritePulseUs(leftUs);
-  gMotorRight.WritePulseUs(rightUs);
+  for (uint8_t i = 0; i < kMotorCount; ++i) {
+    const uint32_t pulseUs = ClampPulseUs(base + (kAxisMixSign[i] * pidOutput));
+    gLastMotorPulseUs[i] = pulseUs;
+    gMotors[i].WritePulseUs(pulseUs);
+  }
 }
 
-void PollSerialCommands(){
-  while(Serial.available()>0){
+void PollSerialCommands() {
+  while (Serial.available() > 0) {
     const char cmd = static_cast<char>(Serial.read());
     if (cmd == 'a' || cmd == 'A') {
-      if(gSystemReady){
+      if (gSystemReady && gMotorsReady) {
         SetMotorsArmed(true);
         Serial.println("ARMED");
+      } else {
+        Serial.println("ARM_REJECTED");
       }
-    }
-    if(cmd == 'd'|| cmd == 'D' || cmd== ' '){
+    } else if (cmd == 'd' || cmd == 'D' || cmd == ' ') {
       SetMotorsArmed(false);
       Serial.println("DISARMED");
     }
   }
-
 }
 void PollWifiCommands() {
   PidGains newGains{};
@@ -160,12 +191,14 @@ void PollWifiCommands() {
 
   bool requestedArm = false;
   if (gWifi.ConsumeArmRequest(requestedArm)) {
-    if (requestedArm && gSystemReady) {
+    if (requestedArm && gSystemReady && gMotorsReady) {
       SetMotorsArmed(true);
       Serial.println("ARMED (WiFi)");
     } else if (!requestedArm) {
       SetMotorsArmed(false);
       Serial.println("DISARMED (WiFi)");
+    } else {
+      Serial.println("ARM_REJECTED (WiFi)");
     }
   }
 }
@@ -183,43 +216,41 @@ void StepControl(const ImuSample &sample, float dtSec) {
   ApplyMotorMix(pidOutput);
 }
 
-void LogTelemetry(const ImuSample &sample, float pidOutput){
-}
-
-
 void setup() {
   Serial.begin(kSerialBaudRate);
   delay(500);
   
   Serial.println("PID_Controller logging started");
-  Serial.println("Format: RawAccelDeg:<deg>\tFilteredDeg:<deg>\tGyroDps:<deg/s>");
+  Serial.println("Format: RawAccelDeg:<deg>\tFilteredDeg:<deg>\tGyroDps:<deg/s>\tP:<out>\tM:<p0,p1,p2,p3>");
   //the Python logger can tell logging has started.
 
-  bool leftOk = gMotorLeft.Init();
-  bool rightOk = gMotorRight.Init();
-  if(!leftOk){
-    Serial.println("Motor Left PWM initialization failed.");
+  bool motorsOk = true;
+  for (uint8_t i = 0; i < kMotorCount; ++i) {
+    if (!gMotors[i].Init()) {
+      Serial.printf("Motor %u PWM initialization failed.\n", i);
+      motorsOk = false;
+    }
   }
-  if(!rightOk){
-    Serial.println("Motor Right PWM initialization failed.");
-  }
-
-
+  gMotorsReady = motorsOk;
   SetMotorsArmed(false);
-  if(gImu.Init()){
+
+  bool imuCalibrated = false;
+  if (gImu.Init()) {
     Serial.println("IMU initialized successfully.");
     Serial.println("Keep the sensor stationary for bias calibration...");
-    delay(2000); //2 seconds
+    delay(2000);
 
-    if(gImu.CalibrateBias(kBiasCalibrationSamples)){
+    if (gImu.CalibrateBias(kBiasCalibrationSamples)) {
       Serial.println("Bias calibration completed successfully.");
-      gSystemReady = true;
+      imuCalibrated = true;
     } else {
       Serial.println("Bias calibration failed.");
     }
   } else {
     Serial.println("IMU initialization failed.");
   }
+
+  gSystemReady = imuCalibrated && gMotorsReady;
   if (gWifi.Begin()) {
     char ip[20];
     gWifi.CopyIpAddress(ip, sizeof(ip));
@@ -250,6 +281,7 @@ void loop() {
 
   if (readOk) {
     LogImuSample(sample);
+
     WifiTelemetry tel{};
     tel.timestampMs = sample.timestampMs;
     tel.rawAccelDeg = sample.rawAccelDeg;
@@ -257,8 +289,9 @@ void loop() {
     tel.gyroDps = sample.calibratedGyroDps;
     tel.setpointDeg = gSetpointDeg;
     tel.pidOutput = gLastPidOutput;
-    tel.leftPulseUs = gLastLeftPulseUs;
-    tel.rightPulseUs = gLastRightPulseUs;
+    for (uint8_t i = 0; i < WifiTelemetry::kMotorCount; ++i) {
+      tel.motorPulseUs[i] = gLastMotorPulseUs[i];
+    }
     tel.armed = gMotorsArmed;
     gWifi.SendTelemetry(tel);
   }
